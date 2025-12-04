@@ -23,6 +23,8 @@ if ! command -v zsh &> /dev/null; then
     install_package zsh
 fi
 
+# TODO: fix autocomplete for installs CLI's
+
 # --- Set zsh as default shell ---
 # Check if the user's login shell is already zsh
 if ! getent passwd "$USER" | cut -d: -f7 | grep -q "zsh"; then
@@ -41,6 +43,14 @@ if [ ! -d "$HOME/powerlevel10k" ]; then
   echo 'source ~/powerlevel10k/powerlevel10k.zsh-theme' >>~/.zshrc
 else
   echo "Powerlevel10k is already installed."
+fi
+
+# --- nvm Installation ---
+if ! command -v nvm &> /dev/null; then
+  echo "Installing nvm..."
+  curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
+else
+  echo "nvm is already installed."
 fi
 
 # --- Terraform Installation ---
