@@ -23,8 +23,6 @@ if ! command -v zsh &> /dev/null; then
     install_package zsh
 fi
 
-# TODO: fix autocomplete for installs CLI's
-
 # --- Set zsh as default shell ---
 # Check if the user's login shell is already zsh
 if ! getent passwd "$USER" | cut -d: -f7 | grep -q "zsh"; then
@@ -35,6 +33,18 @@ if ! getent passwd "$USER" | cut -d: -f7 | grep -q "zsh"; then
 else
     echo "zsh is already the default shell."
 fi
+
+# --- Switch to Zsh for the rest of the installation ---
+echo "Switching to zsh for the rest of the installation..."
+
+#exec zsh <<'EOS'
+#
+# Exit immediately if a command exits with a non-zero status.
+set -e
+
+# We are now in a zsh shell.
+
+# TODO: fix autocomplete for installs CLI's
 
 # --- Powerlevel10k Installation ---
 if [ ! -d "$HOME/powerlevel10k" ]; then
@@ -51,6 +61,15 @@ if ! command -v nvm &> /dev/null; then
   curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
 else
   echo "nvm is already installed."
+fi
+
+# --- java Installation ---
+if ! command -v java &> /dev/null; then
+  echo "Installing java JDK..."
+  sudo apt update
+  sudo apt install default-jdk
+else
+  echo "java is already installed."
 fi
 
 # --- Terraform Installation ---
@@ -93,3 +112,5 @@ echo "Please close and reopen your terminal."
 echo "If zsh doesn't start, you may need to log out and log back in."
 echo "Run 'p10k configure' to customize your prompt."
 echo "------------------------------------------------"
+
+EOS
