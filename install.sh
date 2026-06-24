@@ -40,7 +40,11 @@ fi
 if [ ! -d "$HOME/powerlevel10k" ]; then
   echo "Instalando Powerlevel10k..."
   git clone --depth=1 https://github.com/romkatv/powerlevel10k.git ~/powerlevel10k
-  echo 'source ~/powerlevel10k/powerlevel10k.zsh-theme' >>~/.zshrc
+  if [ -f ~/.zshrc ]; then
+      echo 'source ~/powerlevel10k/powerlevel10k.zsh-theme' >>~/.zshrc
+  else
+      echo "Warning: ~/.zshrc not found. Please ensure you source powerlevel10k manually or run the installer again."
+  fi
 else
   echo "Powerlevel10k is already installed."
 fi
