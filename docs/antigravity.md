@@ -1,14 +1,20 @@
-# Antigravity Desktop en Ubuntu WSL 2
+# Antigravity Desktop en Ubuntu WSL 2 (AppImage)
 
-Esta guía explica cómo aprovisionar y ejecutar **Google Antigravity Desktop** (la aplicación gráfica independiente, no la CLI) de forma nativa dentro de **Ubuntu en WSL 2** utilizando **WSLg**.
+Esta guía explica cómo aprovisionar y ejecutar **Google Antigravity Desktop** de forma nativa en **Ubuntu WSL 2** utilizando el formato oficial **`.AppImage`** con **auto-actualizaciones automáticas activas**.
 
 ---
 
-## 1. ¿Por qué ejecutarlo nativamente en WSL?
+## 1. ¿Por qué ejecutarlo en WSL y por qué en formato AppImage?
 
-Al trabajar en desarrollo dentro de WSL, mantener tanto el editor/agente como el código en el mismo entorno de Linux evita:
-* **Latencia de I/O de disco:** Evita cruzar la frontera del sistema de archivos entre Windows y Linux (`\\wsl.localhost\...`).
+### Rendimiento y Entorno Nativo
+Al desarrollar en WSL, mantener tanto el editor/agente como el código en el mismo entorno de Linux evita:
+* **Latencia de I/O de disco:** Elimina el cuello de botella al evitar cruzar la frontera del sistema de archivos entre Windows y Linux (`\\wsl.localhost\...`).
 * **Conflictos de permisos y terminales:** Permite al agente interactuar directamente con `bash`, compiladores, `docker`, entornos virtuales de Python y gestores de paquetes nativos de Ubuntu.
+
+### Auto-actualizaciones Nativas de Electron
+Electron (`electron-updater`) en Linux **solo permite actualizarse directamente desde la interfaz gráfica si la aplicación corre como un `.AppImage`**.
+* Al instalarse en `~/Applications/Antigravity.AppImage`, la aplicación tiene permisos de usuario para actualizarse sin requerir `sudo`.
+* Cuando Google publica una nueva versión (ej. de 2.12 a 2.14), la app la descarga en segundo plano y muestra el botón azul **"Restart to update"** para actualizarse automáticamente en un clic.
 
 ---
 
@@ -27,57 +33,51 @@ echo $WAYLAND_DISPLAY
 
 ## 3. Instalación
 
-El script `install_antigravity.sh` automatiza toda la configuración del sistema, dependencias, enlace con el navegador de Windows y accesos directos.
+El script `install_antigravity.sh` se encarga de instalar FUSE (`libfuse2t64`), dependencias del sistema, herramientas de enlace con Windows y configurar los accesos directos.
 
 ### Opción A: Modo interactivo
-Simplemente ejecuta el script sin parámetros:
 ```bash
 ./install_antigravity.sh
 ```
-El script te pedirá que vayas a la web oficial:
+El script solicitará el enlace de descarga:
 1. Abre en tu navegador: [https://antigravity.google/download?os=linux](https://antigravity.google/download?os=linux)
-2. Haz clic derecho sobre el botón de descarga del archivo **`.tar.gz`** (Linux x64).
-3. Selecciona **Copiar enlace**.
-4. Pégalo en la terminal cuando te lo solicite y pulsa `Enter`.
+2. Copia el enlace de descarga del archivo **`.AppImage`** (o `.tar.gz`).
+3. Pégalo en la terminal y pulsa `Enter`. *(Si pegas el enlace `.tar.gz`, el script lo convertirá automáticamente al `.AppImage` oficial).*
 
 ### Opción B: Modo directo (Línea de comandos)
-Pasa la URL del archivo `.tar.gz` como primer argumento:
+Pasa la URL oficial de Google como primer argumento:
 ```bash
-./install_antigravity.sh "https://storage.googleapis.com/.../Antigravity.tar.gz"
+./install_antigravity.sh "https://storage.googleapis.com/.../Antigravity.AppImage"
 ```
 
 ---
 
 ## 4. Problemas específicos de WSLg que resuelve el script
 
-El script incluye configuraciones específicas descubiertas para garantizar estabilidad:
-
-| Problema | Causa en WSLg / Ubuntu 24.04 | Solución aplicada por el script |
+| Característica / Problema | Causa en WSLg / Ubuntu 24.04 | Solución aplicada por el script |
 | :--- | :--- | :--- |
-| **Error SUID / Sandbox** | En Ubuntu 24.04+, AppArmor restringe por defecto los *unprivileged user namespaces* en binarios de Electron sin empaquetar. | Crea un wrapper en `/usr/local/bin/antigravity` que inyecta automáticamente `--no-sandbox`. |
-| **Ventana negra / no se dibuja** | El driver de GPU virtual de WSLg falla esporádicamente (`Failed to send GpuControl.CreateCommandBuffer`). | Inyecta la bandera `--disable-gpu` para forzar renderizado por software fluido y sin parpadeos. |
-| **Fallo en "Sign in" (Login)** | `xdg-open` no existe o no sabe comunicarse con el navegador de Windows. | Instala `xdg-utils` y `wslu`, configurando `wslview` como navegador predeterminado para abrir el login en Windows. |
-| **Conflicto con la app de Windows** | Ambos se llamaban "Antigravity", por lo que el buscador de Windows siempre abría la versión instalada en Windows. | Registra la aplicación como **`Antigravity WSL`** en `/usr/share/applications/` y sincroniza el acceso directo en el Menú Inicio de Windows. |
+| **Soporte para AppImage** | Ubuntu 24.04 no incluye por defecto la librería FUSE clásica para montar AppImages. | Instala automáticamente `libfuse2t64`. |
+| **Auto-actualizaciones** | Las instalaciones en `/opt` o `.tar.gz` bloquean el actualizador interno de Electron. | Ubica el AppImage en `~/Applications/Antigravity.AppImage` con la variable `APPIMAGE` activa. |
+| **Error SUID / Sandbox** | AppArmor restringe en Ubuntu 24.04 los *unprivileged user namespaces* en binarios externos. | Crea el wrapper `/usr/local/bin/antigravity` con `--no-sandbox`. |
+| **Fallo gráfico de GPU** | El driver virtual de WSLg falla ocasionalmente con `Failed to send GpuControl.CreateCommandBuffer`. | Inyecta `--disable-gpu` para forzar renderizado por software estable y sin parpadeos. |
+| **Fallo en "Sign in" (Login)** | `xdg-open` no sabe cómo comunicarse con el navegador predeterminado de Windows. | Instala `xdg-utils` y `wslu`, configurando `wslview` para abrir el navegador de Windows. |
+| **Conflicto con la app de Windows** | Ambas apps se llamaban igual y Windows Search priorizaba la versión nativa de Windows. | Registra la aplicación como **`Antigravity WSL`** en el Menú Inicio de Windows. |
 
 ---
 
 ## 5. Modo de Uso
 
-Una vez instalado, tienes dos formas independientes de abrir la aplicación:
-
 ### Desde Windows:
 * Presiona la tecla <kbd>Inicio</kbd>, escribe **`Antigravity WSL`** y pulsa <kbd>Enter</kbd>.
-* *Nota:* Para abrir la versión de Windows, busca simplemente `Antigravity`.
 
 ### Desde la terminal de Ubuntu:
 ```bash
 antigravity &
 ```
-*(El `&` al final envía el proceso a segundo plano para que la terminal quede libre).*
 
 ---
 
-## 6. Recomendaciones Post-Instalación
+## 6. Recomendaciones Importantes
 
 1. **Desactivar "Run in background":**
    * En Antigravity, ve a: **Settings** ➔ **App Settings**.
