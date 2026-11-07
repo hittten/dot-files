@@ -53,6 +53,16 @@ else
   echo "nvm is already installed."
 fi
 
+for cmd in node npm npx; do
+  sudo tee "/usr/local/bin/$cmd" > /dev/null << 'EOF'
+#!/usr/bin/env bash
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+exec "$NVM_BIN/$(basename "$0")" "$@"
+EOF
+  sudo chmod +x "/usr/local/bin/$cmd"
+done
+
 # --- Terraform Installation ---
 if ! command -v terraform &> /dev/null; then
     echo "Terraform not found, installing..."

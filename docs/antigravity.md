@@ -1,93 +1,109 @@
-# Antigravity Desktop en Ubuntu WSL 2 (AppImage)
+# Google Antigravity en WSL 2
 
-Esta guía explica cómo aprovisionar y ejecutar **Google Antigravity Desktop** de forma nativa en **Ubuntu WSL 2** utilizando el formato oficial **`.AppImage`** con **auto-actualizaciones automáticas activas**.
-
----
-
-## 1. ¿Por qué ejecutarlo en WSL y por qué en formato AppImage?
-
-### Rendimiento y Entorno Nativo
-Al desarrollar en WSL, mantener tanto el editor/agente como el código en el mismo entorno de Linux evita:
-* **Latencia de I/O de disco:** Elimina el cuello de botella al evitar cruzar la frontera del sistema de archivos entre Windows y Linux (`\\wsl.localhost\...`).
-* **Conflictos de permisos y terminales:** Permite al agente interactuar directamente con `bash`, compiladores, `docker`, entornos virtuales de Python y gestores de paquetes nativos de Ubuntu.
-
-### Auto-actualizaciones Nativas de Electron
-Electron (`electron-updater`) en Linux **solo permite actualizarse directamente desde la interfaz gráfica si la aplicación corre como un `.AppImage`**.
-* Al instalarse en `~/Applications/Antigravity.AppImage`, la aplicación tiene permisos de usuario para actualizarse sin requerir `sudo`.
-* Cuando Google publica una nueva versión (ej. de 2.12 a 2.14), la app la descarga en segundo plano y muestra el botón azul **"Restart to update"** para actualizarse automáticamente en un clic.
+Esta guia detalla las dos arquitecturas de ejecucion de **Google Antigravity** en entornos de desarrollo con **Windows y WSL 2 (Ubuntu)**, con especial enfasis en la configuracion de Node.js, NVM y servidores MCP (Model Context Protocol).
 
 ---
 
-## 2. Requisitos Previos
+## 1. Arquitectura Recomendada: Windows Desktop con Conexion Remota a WSL 2
 
-* **Windows 11** o **Windows 10 (Build 19044+)** con WSL 2 y **WSLg** (soporte para aplicaciones gráficas GUI).
-* Distribución **Ubuntu** en WSL 2 (probado y optimizado para Ubuntu 24.04 LTS).
+En esta modalidad, la interfaz grafica de Antigravity corre de forma nativa en Windows (`Antigravity IDE.exe`) y se conecta directamente a la distribucion Ubuntu en WSL 2 mediante una conexion remota cliente-servidor.
 
-Verifica que el soporte gráfico esté activo en tu terminal de Ubuntu:
+### 1.1 Funcionamiento Interno del Modo Remoto
+
+Cuando abres un directorio o proyecto de WSL desde Antigravity en Windows:
+- Windows invoca el daemon backend en WSL: `~/.antigravity-server/bin/<version>/language_server`.
+- El daemon arranca directamente a traves de la capa de interconexion de WSL (`/init`), sin instanciar una shell de login ni cargar archivos de configuracion interactivos como `~/.zshrc`.
+- El daemon hereda unicamente el `$PATH` base del sistema (`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`) y las rutas transferidas de Windows.
+- Los servidores MCP (como StitchMCP, Cloud Run, Chrome DevTools) se ejecutan como subprocesos lanzados por este daemon.
+
+### 1.2 Problema de Resolucion con NVM y MCPs
+
+Por defecto, NVM instala Node.js dentro del directorio de usuario (`~/.nvm/versions/node/vX.Y.Z/bin`) y se carga unicamente en shells interactivas. Como consecuencia:
+- El daemon de Antigravity no encuentra `node`, `npm` ni `npx` en su `$PATH`.
+- Las llamadas internas para inicializar servidores MCP fallan con el error:
+  `Error: exec: "npx": executable file not found in $PATH`.
+- Los scripts no interactivos de Bash (`bash -c`) tampoco encuentran `node` debido a la guarda de salida interactiva de `~/.bashrc`.
+
+### 1.3 Solucion Implementada en dot-files
+
+En `install.sh` se crean tres wrappers ligeros en `/usr/local/bin/{node,npm,npx}` que cargan `~/.nvm/nvm.sh` y delegan la ejecucion a `$NVM_BIN`:
+
 ```bash
-echo $WAYLAND_DISPLAY
-# Debe devolver: wayland-0
+for cmd in node npm npx; do
+  sudo tee "/usr/local/bin/$cmd" > /dev/null << 'EOF'
+#!/usr/bin/env bash
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+exec "$NVM_BIN/$(basename "$0")" "$@"
+EOF
+  sudo chmod +x "/usr/local/bin/$cmd"
+done
+```
+
+Ventajas de este enfoque:
+- En terminales interactivas (Zsh), NVM antepone su propia ruta al principio de `$PATH`, por lo que `nvm use` sigue funcionando de forma nativa.
+- En procesos sin shell interactiva (como `language_server` y los servidores MCP), `/usr/local/bin` resuelve automaticamente la version por defecto configurada en NVM.
+- Si instalas o cambias la version de Node en NVM en el futuro, no necesitas actualizar enlaces simbolicos ni volver a ejecutar `sudo`.
+
+### 1.4 Credenciales para Servidores MCP de Google Cloud
+
+Si utilizas servidores MCP integrados que interactuan con Google Cloud (por ejemplo, `cloud-cli-execution`), estos requieren que las Application Default Credentials (ADC) esten configuradas en WSL:
+```bash
+gcloud auth application-default login
 ```
 
 ---
 
-## 3. Instalación
+## 2. Arquitectura Alternativa: Antigravity Desktop Nativo en Ubuntu WSL 2 (AppImage)
 
-El script `install_antigravity.sh` se encarga de instalar FUSE (`libfuse2t64`), dependencias del sistema, herramientas de enlace con Windows y configurar los accesos directos.
+Esta modalidad ejecuta la aplicacion Electron completa dentro de Linux utilizando **WSLg** para renderizado grafico.
 
-### Opción A: Modo interactivo
+### 2.1 Requisitos Previos
+
+- Windows 11 o Windows 10 (Build 19044+) con WSL 2 y WSLg.
+- Distribucion Ubuntu en WSL 2.
+- Soporte grafico activo en terminal:
+  ```bash
+  echo $WAYLAND_DISPLAY
+  # Debe devolver: wayland-0
+  ```
+
+### 2.2 Instalacion de la Version AppImage
+
+El script `install_antigravity.sh` automatiza las dependencias, FUSE (`libfuse2t64`) y los accesos directos:
+
 ```bash
+# Modo interactivo
 ./install_antigravity.sh
-```
-El script solicitará el enlace de descarga:
-1. Abre en tu navegador: [https://antigravity.google/download?os=linux](https://antigravity.google/download?os=linux)
-2. Copia el enlace de descarga del archivo **`.AppImage`** (o `.tar.gz`).
-3. Pégalo en la terminal y pulsa `Enter`. *(Si pegas el enlace `.tar.gz`, el script lo convertirá automáticamente al `.AppImage` oficial).*
 
-### Opción B: Modo directo (Línea de comandos)
-Pasa la URL oficial de Google como primer argumento:
-```bash
+# O pasando la URL de descarga directa
 ./install_antigravity.sh "https://storage.googleapis.com/.../Antigravity.AppImage"
 ```
 
----
+### 2.3 Aspectos Resueltos por `install_antigravity.sh`
 
-## 4. Problemas específicos de WSLg que resuelve el script
-
-| Característica / Problema | Causa en WSLg / Ubuntu 24.04 | Solución aplicada por el script |
+| Caracteristica / Problema | Causa en WSLg / Ubuntu 24.04 | Solucion aplicada por el script |
 | :--- | :--- | :--- |
-| **Soporte para AppImage** | Ubuntu 24.04 no incluye por defecto la librería FUSE clásica para montar AppImages. | Instala automáticamente `libfuse2t64`. |
-| **Auto-actualizaciones** | Las instalaciones en `/opt` o `.tar.gz` bloquean el actualizador interno de Electron. | Ubica el AppImage en `~/Applications/Antigravity.AppImage` con la variable `APPIMAGE` activa. |
-| **Error SUID / Sandbox** | AppArmor restringe en Ubuntu 24.04 los *unprivileged user namespaces* en binarios externos. | Crea el wrapper `/usr/local/bin/antigravity` con `--no-sandbox`. |
-| **Fallo gráfico de GPU** | El driver virtual de WSLg falla ocasionalmente con `Failed to send GpuControl.CreateCommandBuffer`. | Inyecta `--disable-gpu` para forzar renderizado por software estable y sin parpadeos. |
-| **Fallo en "Sign in" (Login)** | `xdg-open` no sabe cómo comunicarse con el navegador predeterminado de Windows. | Instala `xdg-utils` y `wslu`, configurando `wslview` para abrir el navegador de Windows. |
-| **Conflicto con la app de Windows** | Ambas apps se llamaban igual y Windows Search priorizaba la versión nativa de Windows. | Registra la aplicación como **`Antigravity WSL`** en el Menú Inicio de Windows. |
+| Soporte para AppImage | Ubuntu 24.04 no incluye por defecto la libreria FUSE clasica para montar AppImages. | Instala automaticamente `libfuse2t64`. |
+| Auto-actualizaciones | Instalaciones en `/opt` o `.tar.gz` bloquean el actualizador interno de Electron. | Ubica el AppImage en `~/Applications/Antigravity.AppImage` con la variable `APPIMAGE` activa. |
+| Error SUID / Sandbox | AppArmor restringe en Ubuntu 24.04 los unprivileged user namespaces en binarios externos. | Crea el wrapper `/usr/local/bin/antigravity` con `--no-sandbox`. |
+| Fallo grafico de GPU | El driver virtual de WSLg falla ocasionalmente con fallos en `CreateCommandBuffer`. | Inyecta `--disable-gpu` para forzar renderizado por software estable. |
+| Fallo en Sign in (Login) | `xdg-open` no delega al navegador de Windows. | Instala `xdg-utils` y `wslu`, configurando `wslview`. |
+| Conflicto de nombres | Ambas apps se llamaban igual en el menu de Windows. | Registra la aplicacion como `Antigravity WSL` en Windows. |
 
----
+### 2.4 Modo de Uso en WSLg
 
-## 5. Modo de Uso
+- Desde Windows: Inicio -> Escribir `Antigravity WSL` -> Enter.
+- Desde Ubuntu: `antigravity &`
 
-### Desde Windows:
-* Presiona la tecla <kbd>Inicio</kbd>, escribe **`Antigravity WSL`** y pulsa <kbd>Enter</kbd>.
+### 2.5 Recomendaciones para WSLg
 
-### Desde la terminal de Ubuntu:
-```bash
-antigravity &
-```
-
----
-
-## 6. Recomendaciones Importantes
-
-1. **Desactivar "Run in background":**
-   * En Antigravity, ve a: **Settings** ➔ **App Settings**.
-   * Desmarca la casilla **"Run in background"** (o *"Keep running in background"*).
-   * *Motivo:* Como WSLg no tiene barra de bandeja del sistema (*system tray*) en Windows, si esta opción está activa, al pulsar la **X** de la ventana el proceso no se cierra realmente y puede bloquear inicios posteriores.
-2. **Cerrar la aplicación limpiamente:**
-   * Usa el atajo de teclado `Ctrl + Q` o el menú `File ➔ Exit`.
-3. **Liberar procesos si se queda colgado:**
-   * Si alguna vez necesitas forzar el cierre de procesos huérfanos:
-     ```bash
-     killall -9 antigravity language_server
-     rm -f ~/.config/Antigravity/Singleton*
-     ```
+1. Desactivar "Run in background":
+   - En Antigravity: `Settings -> App Settings`.
+   - Desmarcar `Run in background` (evita procesos huerfanos al cerrar la ventana).
+2. Cerrar con atajo de teclado: `Ctrl + Q` o `File -> Exit`.
+3. Forzar detencion de procesos si queda bloqueado:
+   ```bash
+   killall -9 antigravity language_server
+   rm -f ~/.config/Antigravity/Singleton*
+   ```
