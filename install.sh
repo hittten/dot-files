@@ -17,6 +17,31 @@ install_package() {
     fi
 }
 
+sync_files() {
+    local src_dir="$1" dest_dir="$2"
+    mkdir -p "$dest_dir"
+    shopt -s dotglob nullglob
+    for src in "$src_dir"/*; do
+        [ -f "$src" ] || continue
+        local dest="$dest_dir/$(basename "$src")"
+        if [ ! -e "$dest" ]; then
+            cp -a "$src" "$dest"
+            echo "[NUEVO] $dest"
+        elif ! cmp -s "$src" "$dest"; then
+            while true; do
+                read -rp "[DIFERENTE] $dest — ¿[N]o tocar / [d]iff / [y] sobrescribir / [m]ezclar (vimdiff)?: " opt
+                case "$opt" in
+                    [dD]) diff -u --color=auto "$dest" "$src" || true ;;
+                    [yY]) cp -a "$src" "$dest"; echo " -> Sobrescrito."; break ;;
+                    [mM]) vim -d "$dest" "$src"; break ;;
+                    *)    echo " -> Conservado el actual."; break ;;
+                esac
+            done
+        fi
+    done
+    shopt -u dotglob nullglob
+}
+
 # --- Zsh Installation ---
 if ! command -v zsh &> /dev/null; then
     echo "zsh could not be found, installing..."
@@ -46,7 +71,7 @@ else
 fi
 
 # --- nvm Installation ---
-if ! command -v nvm &> /dev/null; then
+if [ ! -d "$HOME/.nvm" ]; then
   echo "Installing nvm..."
   curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
 else
@@ -54,13 +79,15 @@ else
 fi
 
 for cmd in node npm npx; do
-  sudo tee "/usr/local/bin/$cmd" > /dev/null << 'EOF'
+  if [ ! -f "/usr/local/bin/$cmd" ]; then
+    sudo tee "/usr/local/bin/$cmd" > /dev/null << 'EOF'
 #!/usr/bin/env bash
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
 exec "$NVM_BIN/$(basename "$0")" "$@"
 EOF
-  sudo chmod +x "/usr/local/bin/$cmd"
+    sudo chmod +x "/usr/local/bin/$cmd"
+  fi
 done
 
 # --- Terraform Installation ---
@@ -82,20 +109,18 @@ else
 fi
 
 # --- File Synchronization ---
-echo "Copying configuration files (new files only)..."
-# -r: recursive, -v: verbose, --ignore-existing: don't overwrite
-rsync -rv --ignore-existing files/ ~/
+echo "Synchronizing configuration files..."
+sync_files files "$HOME"
 
 # macOS specific files
 if [ "$(uname -s)" = "Darwin" ]; then
-  echo "Copying macOS specific configuration files (new files only)..."
-  rsync -rv --ignore-existing mac_files/ ~/
+  echo "Synchronizing macOS configuration files..."
+  sync_files mac_files "$HOME"
 fi
 
 # Binaries
-echo "Copying binary files (new files only)..."
-mkdir -p ~/.local/bin/
-rsync -rv --ignore-existing bin/ ~/.local/bin/
+echo "Synchronizing binary files..."
+sync_files bin "$HOME/.local/bin"
 
 echo "------------------------------------------------"
 echo "Installation complete!"
