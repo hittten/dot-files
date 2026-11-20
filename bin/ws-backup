@@ -1,0 +1,443 @@
+#!/usr/bin/env bash
+
+set -uo pipefail
+
+DEFAULT_WORKSPACE="$HOME/Workspace"
+DEFAULT_OUTPUT="$HOME/Backups"
+
+DO_FETCH=true
+DO_CLEAN=false
+DRY_RUN=false
+AUTO_YES=false
+OUTPUT_DIR="$DEFAULT_OUTPUT"
+WORKSPACE_DIR=""
+
+usage() {
+    cat <<EOF
+Uso: $(basename "$0") [opciones] [ruta_workspace]
+
+Respalda una carpeta de proyectos (estructura <vendor>/<proyecto>) en un fichero .tar.gz
+excluyendo node_modules a cualquier profundidad y ejecutando 'git fetch --all -p' previo.
+
+Opciones:
+  -o, --output <dir>   Carpeta destino para el backup (por defecto: ~/Backups)
+      --no-fetch       Omitir 'git fetch --all -p' antes de comprimir
+      --clean          Eliminar fisicamente las carpetas node_modules (pide confirmacion)
+  -y, --yes            Confirmar automaticamente el borrado al usar --clean
+  -n, --dry-run        Simular acciones sin modificar ficheros ni crear el backup
+  -h, --help           Mostrar esta ayuda
+
+Ejemplos:
+  $(basename "$0")
+  $(basename "$0") --no-fetch -o /mnt/disco/backups
+  $(basename "$0") --clean --dry-run
+EOF
+}
+
+resolve_existing_dir() {
+    (cd -P "$1" 2>/dev/null && pwd -P)
+}
+
+normalize_path() {
+    local target="$1"
+    local suffix=""
+    local current="$target"
+
+    if [ -d "$target" ]; then
+        resolve_existing_dir "$target"
+        return 0
+    fi
+
+    while [ ! -d "$current" ] && [ "$current" != "/" ] && [ "$current" != "." ]; do
+        local base
+        base="$(basename "$current")"
+        if [ -z "$suffix" ]; then
+            suffix="$base"
+        else
+            suffix="$base/$suffix"
+        fi
+        current="$(dirname "$current")"
+    done
+
+    local resolved_base
+    resolved_base="$(resolve_existing_dir "$current")" || return 1
+    if [ -n "$suffix" ]; then
+        if [ "$resolved_base" = "/" ]; then
+            printf '/%s\n' "$suffix"
+        else
+            printf '%s/%s\n' "$resolved_base" "$suffix"
+        fi
+    else
+        printf '%s\n' "$resolved_base"
+    fi
+}
+
+format_kb() {
+    local kb="$1"
+    awk -v kb="$kb" 'BEGIN {
+        if (kb >= 1048576) printf "%.2f GB", kb / 1048576;
+        else if (kb >= 1024) printf "%.2f MB", kb / 1024;
+        else printf "%d KB", kb;
+    }'
+}
+
+parse_args() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -o|--output)
+                if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+                    echo "[ERROR] La opcion $1 requiere una ruta de directorio." >&2
+                    exit 1
+                fi
+                OUTPUT_DIR="$2"
+                shift 2
+                ;;
+            --output=*)
+                OUTPUT_DIR="${1#*=}"
+                if [ -z "$OUTPUT_DIR" ]; then
+                    echo "[ERROR] La opcion --output requiere una ruta de directorio." >&2
+                    exit 1
+                fi
+                shift
+                ;;
+            --no-fetch)
+                DO_FETCH=false
+                shift
+                ;;
+            --clean)
+                DO_CLEAN=true
+                shift
+                ;;
+            -y|--yes)
+                AUTO_YES=true
+                shift
+                ;;
+            -n|--dry-run)
+                DRY_RUN=true
+                shift
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            --)
+                shift
+                break
+                ;;
+            -*)
+                echo "[ERROR] Opcion desconocida: $1" >&2
+                usage >&2
+                exit 1
+                ;;
+            *)
+                if [ -n "$WORKSPACE_DIR" ]; then
+                    echo "[ERROR] Argumento inesperado: $1" >&2
+                    usage >&2
+                    exit 1
+                fi
+                WORKSPACE_DIR="$1"
+                shift
+                ;;
+        esac
+    done
+
+    if [ $# -gt 0 ]; then
+        if [ -n "$WORKSPACE_DIR" ]; then
+            echo "[ERROR] Argumento inesperado: $1" >&2
+            usage >&2
+            exit 1
+        fi
+        WORKSPACE_DIR="$1"
+    fi
+
+    if [ -z "$WORKSPACE_DIR" ]; then
+        WORKSPACE_DIR="$DEFAULT_WORKSPACE"
+    fi
+}
+
+extract_git_error() {
+    local raw="$1"
+    local line
+    line="$(printf '%s\n' "$raw" | grep -E 'fatal:|error:' | head -n 1)"
+    if [ -z "$line" ]; then
+        line="$(printf '%s\n' "$raw" | grep -v '^$' | tail -n 1)"
+    fi
+    if [ -z "$line" ]; then
+        line="Error desconocido en git fetch"
+    fi
+    printf '%s\n' "$line"
+}
+
+main() {
+    parse_args "$@"
+
+    if ! command -v tar >/dev/null 2>&1; then
+        echo "[ERROR] 'tar' no esta instalado." >&2
+        exit 1
+    fi
+
+    if [ "$DO_FETCH" = true ] && ! command -v git >/dev/null 2>&1; then
+        echo "[ERROR] 'git' no esta instalado (puedes usar --no-fetch para omitir esta fase)." >&2
+        exit 1
+    fi
+
+    if [ ! -d "$WORKSPACE_DIR" ]; then
+        echo "[ERROR] No existe el directorio workspace: $WORKSPACE_DIR" >&2
+        exit 1
+    fi
+
+    WORKSPACE_DIR="$(resolve_existing_dir "$WORKSPACE_DIR")" || {
+        echo "[ERROR] No se pudo resolver la ruta: $WORKSPACE_DIR" >&2
+        exit 1
+    }
+
+    local resolved_home
+    resolved_home="$(resolve_existing_dir "$HOME")"
+    if [ "$WORKSPACE_DIR" = "/" ] || [ "$WORKSPACE_DIR" = "$resolved_home" ]; then
+        echo "[ERROR] Por seguridad no se permite respaldar directamente '$WORKSPACE_DIR'." >&2
+        exit 1
+    fi
+
+    local resolved_output
+    resolved_output="$(normalize_path "$OUTPUT_DIR")" || {
+        echo "[ERROR] No se pudo resolver el directorio de salida: $OUTPUT_DIR" >&2
+        exit 1
+    }
+
+    case "$resolved_output/" in
+        "$WORKSPACE_DIR/"*)
+            echo "[ERROR] El directorio de salida ($resolved_output) no puede estar dentro de $WORKSPACE_DIR." >&2
+            exit 1
+            ;;
+    esac
+
+    local ws_parent ws_base ws_slug timestamp archive_name archive_path
+    ws_parent="$(dirname "$WORKSPACE_DIR")"
+    ws_base="$(basename "$WORKSPACE_DIR")"
+    ws_slug="$(printf '%s' "$ws_base" | tr '[:upper:]' '[:lower:]')"
+    timestamp="$(date +%Y%m%d-%H%M%S)"
+    archive_name="${ws_slug}-${timestamp}.tar.gz"
+    archive_path="${resolved_output}/${archive_name}"
+
+    local fetched_count=0
+    local no_remote_count=0
+    local no_git_count=0
+    local failed_count=0
+    local -a failed_repos=()
+
+    if [ "$DO_FETCH" = true ]; then
+        echo "=== Fase 1: git fetch --all -p en $WORKSPACE_DIR ==="
+        shopt -s nullglob
+        local vendor project
+        for vendor in "$WORKSPACE_DIR"/*; do
+            [ -d "$vendor" ] && [ ! -L "$vendor" ] || continue
+            for project in "$vendor"/*; do
+                [ -d "$project" ] && [ ! -L "$project" ] || continue
+
+                local rel_path="${project#"$WORKSPACE_DIR"/}"
+                if [ ! -e "$project/.git" ]; then
+                    echo "[SKIP] $rel_path (sin Git)"
+                    no_git_count=$((no_git_count + 1))
+                    continue
+                fi
+
+                local remotes
+                remotes="$(git -C "$project" remote 2>/dev/null || true)"
+                if [ -z "$remotes" ]; then
+                    echo "[SKIP] $rel_path (sin remoto)"
+                    no_remote_count=$((no_remote_count + 1))
+                    continue
+                fi
+
+                if [ "$DRY_RUN" = true ]; then
+                    echo "[DRY-RUN] git fetch --all -p -> $rel_path"
+                    fetched_count=$((fetched_count + 1))
+                else
+                    local fetch_out
+                    if fetch_out="$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" git -C "$project" fetch --all -p 2>&1)"; then
+                        echo "[OK]   $rel_path"
+                        fetched_count=$((fetched_count + 1))
+                    else
+                        local err_msg
+                        err_msg="$(extract_git_error "$fetch_out")"
+                        echo "[WARN] $rel_path -> $err_msg"
+                        failed_repos+=("${rel_path}: ${err_msg}")
+                        failed_count=$((failed_count + 1))
+                    fi
+                fi
+            done
+        done
+        shopt -u nullglob
+        echo ""
+    fi
+
+    local nm_found=0
+    local nm_deleted=0
+    local nm_cancelled=false
+    local nm_total_kb=0
+
+    if [ "$DO_CLEAN" = true ]; then
+        echo "=== Limpieza de node_modules en $WORKSPACE_DIR ==="
+        local -a nm_dirs=()
+        local dir
+        while IFS= read -r -d '' dir; do
+            nm_dirs+=("$dir")
+        done < <(find "$WORKSPACE_DIR" -type d -name "node_modules" -prune -print0)
+
+        nm_found="${#nm_dirs[@]}"
+        if [ "$nm_found" -eq 0 ]; then
+            echo "[INFO] No se encontraron carpetas node_modules."
+        else
+            for dir in "${nm_dirs[@]}"; do
+                local size_kb size_h
+                size_kb="$(du -sk "$dir" 2>/dev/null | awk '{print $1}')"
+                size_h="$(du -sh "$dir" 2>/dev/null | awk '{print $1}')"
+                nm_total_kb=$((nm_total_kb + ${size_kb:-0}))
+                echo "  - ${dir#"$WORKSPACE_DIR"/} (${size_h:-?})"
+            done
+            echo "[INFO] Total encontrado: $nm_found carpetas ($(format_kb "$nm_total_kb"))."
+
+            if [ "$DRY_RUN" = true ]; then
+                echo "[DRY-RUN] Se eliminarian $nm_found carpetas node_modules."
+            else
+                local confirm="n"
+                if [ "$AUTO_YES" = true ]; then
+                    confirm="y"
+                else
+                    read -rp "Eliminar estas $nm_found carpetas node_modules? [y/N]: " confirm
+                fi
+
+                if [[ "$confirm" =~ ^[yY]$ ]]; then
+                    for dir in "${nm_dirs[@]}"; do
+                        if rm -rf -- "$dir"; then
+                            nm_deleted=$((nm_deleted + 1))
+                        else
+                            echo "[WARN] No se pudo eliminar: $dir" >&2
+                        fi
+                    done
+                    echo "[OK] Eliminadas $nm_deleted de $nm_found carpetas node_modules."
+                else
+                    nm_cancelled=true
+                    echo "[INFO] Limpieza cancelada; se continuara con el backup excluyendo node_modules."
+                fi
+            fi
+        fi
+        echo ""
+    fi
+
+    local backup_ok=true
+    local archive_size=""
+    local tmp_archive="${archive_path}.part"
+    local monitor_pid=""
+    local -a tar_excludes=(
+        "--exclude=node_modules"
+        "--exclude=fsmonitor--daemon.ipc"
+        "--exclude=*.sock"
+    )
+
+    cleanup_backup() {
+        if [ -n "$monitor_pid" ]; then
+            kill "$monitor_pid" 2>/dev/null || true
+            wait "$monitor_pid" 2>/dev/null || true
+            monitor_pid=""
+        fi
+        rm -f "$tmp_archive"
+    }
+
+    echo "=== Fase 2: Generando backup en $archive_path ==="
+    if [ "$DRY_RUN" = true ]; then
+        echo "[DRY-RUN] COPYFILE_DISABLE=1 tar ${tar_excludes[*]} -czf \"$archive_path\" -C \"$ws_parent\" \"$ws_base\""
+    else
+        if ! mkdir -p "$resolved_output"; then
+            echo "[ERROR] No se pudo crear el directorio destino: $resolved_output" >&2
+            backup_ok=false
+        else
+            trap 'cleanup_backup; echo ""; echo "[WARN] Backup cancelado por el usuario." >&2; exit 130' INT TERM
+
+            local compressor="gzip"
+            if command -v pigz >/dev/null 2>&1; then
+                compressor="pigz"
+            fi
+            echo "[INFO] Comprimiendo $ws_base (compresor: $compressor)..."
+
+            if [ -t 1 ]; then
+                (
+                    while true; do
+                        sleep 3
+                        if [ -f "$tmp_archive" ]; then
+                            local cur_size
+                            cur_size="$(du -h "$tmp_archive" 2>/dev/null | awk '{print $1}')"
+                            printf '\r[INFO] Comprimiendo... (%s escritos)   ' "${cur_size:-0B}"
+                        fi
+                    done
+                ) &
+                monitor_pid=$!
+            fi
+
+            local tar_rc=0
+            if [ "$compressor" = "pigz" ]; then
+                COPYFILE_DISABLE=1 tar "${tar_excludes[@]}" -cf - -C "$ws_parent" "$ws_base" | pigz > "$tmp_archive" || tar_rc=$?
+            else
+                COPYFILE_DISABLE=1 tar "${tar_excludes[@]}" -czf "$tmp_archive" -C "$ws_parent" "$ws_base" || tar_rc=$?
+            fi
+
+            if [ -n "$monitor_pid" ]; then
+                kill "$monitor_pid" 2>/dev/null || true
+                wait "$monitor_pid" 2>/dev/null || true
+                monitor_pid=""
+                printf '\r\033[K'
+            fi
+
+            trap - INT TERM
+
+            if [ "$tar_rc" -eq 0 ] && mv -f "$tmp_archive" "$archive_path"; then
+                archive_size="$(du -h "$archive_path" 2>/dev/null | awk '{print $1}')"
+                echo "[OK] Backup creado: $archive_path (${archive_size:-?})"
+            else
+                rm -f "$tmp_archive"
+                echo "[ERROR] Fallo la creacion del fichero tar.gz (codigo: $tar_rc)." >&2
+                backup_ok=false
+            fi
+        fi
+    fi
+
+    echo ""
+    echo "=== Reporte final ==="
+    if [ "$DO_FETCH" = true ]; then
+        echo "Git fetch --all -p:"
+        echo "  - Actualizados: $fetched_count"
+        echo "  - Sin remoto:   $no_remote_count"
+        echo "  - Sin Git:      $no_git_count"
+        echo "  - Con error:    $failed_count"
+        if [ "$failed_count" -gt 0 ]; then
+            echo "  Detalle de errores:"
+            local item
+            for item in "${failed_repos[@]}"; do
+                echo "    * $item"
+            done
+        fi
+    else
+        echo "Git fetch: omitido (--no-fetch)"
+    fi
+
+    if [ "$DO_CLEAN" = true ]; then
+        if [ "$DRY_RUN" = true ]; then
+            echo "Limpieza node_modules: $nm_found detectadas (dry-run)"
+        elif [ "$nm_cancelled" = true ]; then
+            echo "Limpieza node_modules: cancelada por el usuario ($nm_found detectadas)"
+        else
+            echo "Limpieza node_modules: $nm_deleted/$nm_found eliminadas"
+        fi
+    fi
+
+    if [ "$DRY_RUN" = true ]; then
+        echo "Backup: simulacion completada -> $archive_path"
+    elif [ "$backup_ok" = true ]; then
+        echo "Backup: OK -> $archive_path (${archive_size:-?})"
+    else
+        echo "Backup: ERROR -> no se pudo completar $archive_path"
+        exit 1
+    fi
+}
+
+main "$@"

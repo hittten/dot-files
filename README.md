@@ -11,6 +11,9 @@ After install please update `~/.gitconfig` with your name and email
 
 ## Features
 
+### Scripts (`bin/`)
+- `ws-backup`: Respalda `~/Workspace` en `~/Backups/workspace-YYYYMMDD-HHMMSS.tar.gz` excluyendo `node_modules` a cualquier profundidad y ejecutando `git fetch --all -p` previo en cada proyecto (`ws-backup --help` para ver opciones como `--no-fetch`, `--clean`, `--dry-run` y `-o`).
+
 ### Bash aliases
 ```bash
 alias ll='ls -lF'
